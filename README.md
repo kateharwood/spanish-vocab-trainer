@@ -112,7 +112,8 @@ FSRS schedules the next review from that rating. Good on a new word sends it
 straight to review a few days out. Again and Hard on a word you're still
 learning mark it **repeat**: it goes to the back of the session and comes back
 after the cards still ahead of it, with no waiting at the end. An unfinished session resumes after a
-refresh or restart.
+refresh or restart; reopened on a later day, it also picks up every word that
+has come due since.
 
 Each revealed Spanish/English variant has an Edit button. The group picker moves
 the entire family without erasing its review history. Moving it to Level 0, Bad

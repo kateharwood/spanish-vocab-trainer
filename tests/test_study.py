@@ -310,6 +310,48 @@ class StudyTests(unittest.TestCase):
         # The next day a new one opens.
         self.assertEqual(service.start_or_resume(later + timedelta(days=1))["status"], "active")
 
+    def test_resuming_on_a_later_day_adds_words_that_came_due(self):
+        self.add_words(["3"] * 13)
+        service = StudyService(self.store, random.Random(2))
+
+        def add_card(rank, due):
+            card = Card(due=due, stability=3, difficulty=5, reps=2,
+                        state=State.Review, last_review=NOW - timedelta(days=4))
+            self.store.upsert_study_cards([{
+                "rank": rank, "card_data": serialize_card(card), "due": iso(due),
+                "last_review": iso(card.last_review), "review_count": 2,
+                "updated_at": iso(NOW),
+            }])
+
+        add_card(1, NOW - timedelta(days=1))  # in the session from the start
+        add_card(2, NOW + timedelta(days=2))  # comes due while it's unfinished
+        add_card(3, NOW + timedelta(days=30))  # still not due on resuming
+        first = service.start_or_resume(NOW)
+        self.assertEqual(first["progress"]["total"], 11)
+        # Reviewed on day one, and due again by the time it's resumed.
+        reviewed = first["ranks"]
+        service.review(first["session_id"], first["queue_id"], "good", NOW)
+
+        later = NOW + timedelta(days=20)
+        resumed = service.start_or_resume(later)
+        self.assertEqual(resumed["session_id"], first["session_id"])
+        queue = self.store.list_session_queue(first["session_id"])
+        added = queue[11:]
+        self.assertEqual(
+            sorted(row["ranks"] for row in added), sorted([[2], reviewed])
+        )
+        self.assertEqual({row["source"] for row in added}, {"due"})
+        waiting = [row["ranks"][0] for row in queue if row["completed_at"] is None]
+        self.assertEqual(len(waiting), len(set(waiting)))
+        self.assertNotIn(3, waiting)
+        self.assertEqual(resumed["progress"]["remaining"], len(waiting))
+
+        # Opening it again adds nothing more.
+        service.start_or_resume(later)
+        self.assertEqual(
+            len(self.store.list_session_queue(first["session_id"])), len(queue)
+        )
+
     def test_ending_a_session_early_still_counts_for_the_day(self):
         self.add_words(["3", "3"])
         service = StudyService(self.store, random.Random(2))

@@ -220,12 +220,69 @@ class StudyService:
         ]
         return min(dates) if dates else None
 
-    def overall_progress(self, now: Optional[datetime] = None) -> Dict:
-        now = now or utcnow()
-        entries = [
+    def _study_entries(self) -> List[Dict]:
+        return [
             entry for entry in build_entries(self.store.list_words())
             if entry["group_code"] in ACTIVE_GROUPS and not entry["archived"]
         ]
+
+    def _due_entries(
+        self, entries: List[Dict], cards: Dict[int, Dict], now: datetime
+    ) -> List[Dict]:
+        due = []
+        for entry in entries:
+            entry_due = self._entry_due(entry, cards)
+            if entry_due is not None and entry_due <= now:
+                due.append(entry)
+        return due
+
+    @staticmethod
+    def _queue_row(
+        session_id: str, entry: Dict, source: str, position: int, now: datetime
+    ) -> Dict:
+        return {
+            "id": str(uuid.uuid4()),
+            "session_id": session_id,
+            "card_key": entry["key"],
+            "ranks": entry["ranks"],
+            "source": source,
+            "position": position,
+            "available_at": iso(now),
+            "completed_at": None,
+        }
+
+    def _add_newly_due(self, session_id: str, now: datetime) -> List[Dict]:
+        """Add words that came due after a session was created to the back of
+        its queue, and return the whole queue.
+
+        Only words still waiting in the queue are skipped: one reviewed
+        earlier in the same session can have come due again since.
+        """
+        queue = self.store.list_session_queue(session_id)
+        waiting = {
+            rank for row in queue if row["completed_at"] is None for rank in row["ranks"]
+        }
+        due = [
+            entry
+            for entry in self._due_entries(
+                self._study_entries(), self._cards_by_rank(), now
+            )
+            if not waiting.intersection(entry["ranks"])
+        ]
+        if not due:
+            return queue
+        self.rng.shuffle(due)
+        start = max((row["position"] for row in queue), default=-1) + 1
+        rows = [
+            self._queue_row(session_id, entry, "due", position, now)
+            for position, entry in enumerate(due, start)
+        ]
+        self.store.extend_session_queue(rows)
+        return queue + rows
+
+    def overall_progress(self, now: Optional[datetime] = None) -> Dict:
+        now = now or utcnow()
+        entries = self._study_entries()
         cards = self._cards_by_rank()
         groups = []
         started_by_group: Dict[str, List[Dict]] = {code: [] for code in ACTIVE_GROUPS}
@@ -310,7 +367,10 @@ class StudyService:
         now = now or utcnow()
         active = self.store.get_active_session()
         if active:
-            return self.session_state(active["id"], now)
+            queue = None
+            if calendar_days_between(parse_time(active["started_at"]), now) > 0:
+                queue = self._add_newly_due(active["id"], now)
+            return self.session_state(active["id"], now, queue=queue)
 
         # One session per calendar day: once today's has ended, the next one
         # opens at midnight. A session counts for the day you finished it too,
@@ -329,17 +389,9 @@ class StudyService:
                 "progress": self._progress(self.store.list_session_queue(latest["id"])),
             }
 
-        words = self.store.list_words()
-        entries = [
-            entry for entry in build_entries(words)
-            if entry["group_code"] in ACTIVE_GROUPS and not entry["archived"]
-        ]
+        entries = self._study_entries()
         cards = self._cards_by_rank()
-        due = [
-            entry for entry in entries
-            if self._entry_due(entry, cards) is not None
-            and self._entry_due(entry, cards) <= now
-        ]
+        due = self._due_entries(entries, cards, now)
         unseen = [
             entry for entry in entries
             if not any(rank in cards for rank in entry["ranks"])
@@ -359,16 +411,7 @@ class StudyService:
             "completed_at": None,
         }
         queue = [
-            {
-                "id": str(uuid.uuid4()),
-                "session_id": session_id,
-                "card_key": entry["key"],
-                "ranks": entry["ranks"],
-                "source": source,
-                "position": position,
-                "available_at": iso(now),
-                "completed_at": None,
-            }
+            self._queue_row(session_id, entry, source, position, now)
             for position, (entry, source) in enumerate(items)
         ]
         self.store.create_study_session(session, queue)
