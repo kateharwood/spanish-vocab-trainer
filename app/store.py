@@ -353,6 +353,22 @@ class SqliteStore:
             result.append(item)
         return result
 
+    def extend_session_queue(self, rows: Iterable[Dict]) -> int:
+        rows = list(rows)
+        with self._lock, self._connect() as conn:
+            conn.executemany(
+                """
+                insert into study_session_queue
+                    (id, session_id, card_key, ranks, source, position,
+                     available_at, completed_at)
+                values
+                    (:id, :session_id, :card_key, :ranks, :source, :position,
+                     :available_at, :completed_at)
+                """,
+                [{**row, "ranks": json.dumps(row["ranks"])} for row in rows],
+            )
+        return len(rows)
+
     def append_session_queue(self, row: Dict) -> int:
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -683,11 +699,7 @@ class SupabaseStore:
     def create_study_session(self, session: Dict, queue: Iterable[Dict]) -> int:
         queue = list(queue)
         self.client.table("study_sessions").insert(session).execute()
-        for start in range(0, len(queue), 200):
-            self.client.table("study_session_queue").insert(
-                queue[start : start + 200]
-            ).execute()
-        return len(queue)
+        return self.extend_session_queue(queue)
 
     def list_session_queue(self, session_id: str) -> List[Dict]:
         rows: List[Dict] = []
@@ -710,6 +722,14 @@ class SupabaseStore:
             if len(batch) < 1000:
                 return rows
             start += 1000
+
+    def extend_session_queue(self, rows: Iterable[Dict]) -> int:
+        rows = list(rows)
+        for start in range(0, len(rows), 200):
+            self.client.table("study_session_queue").insert(
+                rows[start : start + 200]
+            ).execute()
+        return len(rows)
 
     def append_session_queue(self, row: Dict) -> int:
         self.client.table("study_session_queue").insert(row).execute()
